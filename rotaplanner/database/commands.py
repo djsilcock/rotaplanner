@@ -45,12 +45,8 @@ def populate_database():
         for activity in activities:
             activity_id = activity[0]
             activity_name = activity[1]
-            start, finish = activity[2]
+            start, duration = activity[2]
             connection.execute(
-                "INSERT INTO activities (id, name, start, finish) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-                (activity_id, activity_name, start, finish),
+                "INSERT INTO activities (id, name, start, duration) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                (activity_id, activity_name, start, duration),
             )
-        connection.execute(
-            "INSERT INTO activity_roles (activity_id, name) SELECT id, ? FROM activities",
-            ("default",),
-        )

@@ -3,7 +3,7 @@ import datetime
 import dominate.tags as tags
 from logging import getLogger
 
-from .types import Activity, Location, Staff
+from ..table.types import Activity, Location, Staff
 
 logger = getLogger(__name__)
 

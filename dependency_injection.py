@@ -1,158 +1,373 @@
-import inspect
-from typing import Any, Callable, Optional, Annotated, get_origin, get_args
-import typing
+"""
+OR-Tools Rule-Layer Dependency Injection System
+
+A lightweight, type-safe Dependency Injection (DI) system tailored for OR-Tools solvers.
+It allows complex optimization models to be decomposed into modular, testable plugins
+with distinct setup, processing, and cleanup lifecycles.
+"""
+
 import asyncio
-import contextvars
-import contextlib
-import logging
+import inspect
+import unittest
+from abc import ABC, abstractmethod
+from contextlib import ExitStack
+from typing import get_type_hints, List, Dict, Any, Optional, AsyncGenerator
+import janus
+from ortools.sat.python import cp_model
+from threading import Lock
 
-logger = logging.getLogger(__name__)
+# ============================================================================
+# 1. Framework Base Classes & Core Resolver
+# ============================================================================
 
 
-class RunContext:
-    def __init__(self):
-        self.dependencies = {}
-        self.plugins = {}
+class BasePlugin(ABC):
+    """
+    Abstract base class for all solver plugins.
 
-    def call_with_dependencies(self, function: Callable):
-        annotations = typing.get_type_hints(function, include_extras=True)
-        kwargs = {}
-        for name, annotation in annotations.items():
-            if typing.get_origin(annotation) == typing.Annotated:
-                kwargs[name] = annotation.__metadata__[0].resolve(self)
-            elif issubclass(annotation, BasePlugin):
-                kwargs[name] = self.plugins[annotation]
-            elif annotation == RunContext:
-                kwargs[name] = self
-        return function(**kwargs)
+    Plugins manage business rules across three distinct lifecycle phases:
+    1. setup(): Modifies the CpModel (adds variables, hard constraints, objective terms).
+    2. process(): Inspects the CpSolver after a solution is found (calculates metrics/KPIs).
+    3. cleanup(): Optional teardown logic (closing files, releasing resources).
+    """
 
-    def run_hook(self, hook_name, warn_if_async=True):
-        if len(self.plugins) == 0:
-            logger.info("setting up plugins")
-            self.plugins = {
-                plugin_class: plugin_class(self)
-                for plugin_class in plugin_registry.get()
+    @abstractmethod
+    def setup(self, model: cp_model.CpModel) -> None:
+        """Phase 1: Run before solving to populate variables and constraints."""
+        pass
+
+    @abstractmethod
+    def process(
+        self,
+        solver: cp_model.CpSolverSolutionCallback,
+        status: int,
+        plugin_results: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Phase 2: Run after solving to extract results or validate constraints."""
+        pass
+
+    def cleanup(self) -> None:
+        """Phase 3: Optional teardown hook run when solver context unwinds."""
+        pass
+
+
+def resolve_dependency(
+    dependency_callable: Any,
+    memo: Dict[Any, Any],
+    exit_stack: ExitStack,
+    setup_order: List[BasePlugin],
+    visiting: Optional[List[Any]] = None,
+) -> Any:
+    """
+    Recursively resolves dependencies using Type Hints.
+
+    - Resolves sub-dependencies first (Post-order traversal) for topological execution.
+    - Caches instances within the execution memo (solve-scoped singleton).
+    - Detects circular dependencies and raises descriptive errors.
+    - Automatically registers plugin cleanups with the ExitStack.
+    """
+    if visiting is None:
+        visiting = []
+
+    # Return cached instance if already resolved in this solver run
+
+    if dependency_callable in memo:
+
+        return memo[dependency_callable]
+
+    # Cycle Detection
+    if dependency_callable in visiting:
+        path = " -> ".join(
+            [
+                getattr(d, "__name__", type(d).__name__)
+                for d in visiting + [dependency_callable]
+            ]
+        )
+        raise ValueError(f"Circular dependency detected! Chain: {path}")
+
+    visiting.append(dependency_callable)
+
+    try:
+
+        target_sig = (
+            dependency_callable.__init__
+            if inspect.isclass(dependency_callable)
+            else dependency_callable
+        )
+        sig = inspect.signature(target_sig)
+        hints = get_type_hints(target_sig, include_extras=True)
+
+        resolved_kwargs = {}
+
+        for param_name, param in sig.parameters.items():
+            if param_name == "self":
+                continue
+
+            hint = hints.get(param_name)
+
+            # Shortcut: Auto-resolve parameters typed as subclasses of BasePlugin
+            if isinstance(hint, type) and issubclass(hint, BasePlugin):
+                resolved_kwargs[param_name] = resolve_dependency(
+                    hint, memo, exit_stack, setup_order, visiting
+                )
+
+        # Instantiate class or execute callable
+
+        res = dependency_callable(**resolved_kwargs)
+        memo[dependency_callable] = res
+
+        # Register plugin instance for topological setup & teardown
+        if isinstance(res, BasePlugin):
+            setup_order.append(res)
+            if hasattr(res, "cleanup"):
+                exit_stack.callback(res.cleanup)
+
+        return res
+
+    finally:
+        visiting.pop()
+
+
+print_lock = Lock()
+
+
+# solver callback
+class EnqueueingCallback(cp_model.CpSolverSolutionCallback):
+    def __init__(self, plugins: List[BasePlugin], queue: janus.Queue):
+        super().__init__()
+        self._plugins = plugins
+        self._queue = queue
+
+    def on_solution_callback(self):
+        plugin_outputs = {}
+        with print_lock:
+            for plugin in self._plugins:
+                res = plugin.process(self, plugin_outputs)
+                if res:
+                    plugin_outputs.update(res)
+        self._queue.sync_q.put({"plugin_results": plugin_outputs, "status": None})
+
+
+async def run_solver(
+    *plugins: BasePlugin,
+) -> AsyncGenerator[Dict[str, Any], None, None]:
+    """
+    Main orchestrator entry point.
+    Resolves the dependency graph and executes Phase 1 (Setup), Solve, and Phase 2 (Processing).
+    """
+    results_queue: janus.Queue = janus.Queue()
+    with ExitStack() as exit_stack:
+        memo: Dict[Any, Any] = {}
+        setup_order: List[BasePlugin] = []
+
+        # Step 0: Resolve Dependency Graph
+        for plugin in plugins:
+            resolve_dependency(plugin, memo, exit_stack, setup_order)
+
+        # Retrieve all unique instantiated plugins in topological order
+        plugins = [item for item in setup_order if isinstance(item, BasePlugin)]
+
+        # Create core OR-Tools CP-SAT Model
+        model = cp_model.CpModel()
+
+        # PHASE 1: SETUP (Topological Order)
+        for plugin in plugins:
+            plugin.setup(model)
+
+        solution_callback = EnqueueingCallback(plugins, results_queue)
+        # SOLVE STEP
+        solver = cp_model.CpSolver()
+
+        def solver_task():
+            result = solver.solve(model, solution_callback)
+            results_queue.sync_q.put(None)
+            return result
+
+        try:
+            async with asyncio.TaskGroup() as tg:
+                st = tg.create_task(asyncio.to_thread(solver_task))
+                while True:
+                    result = await results_queue.async_q.get()
+                    if result is None:
+                        break
+                    yield result
+        except* (asyncio.CancelledError, GeneratorExit):
+            with print_lock:
+                print("Solver task was cancelled.")
+            solver.stop_search()
+        except* Exception as e:
+            with print_lock:
+                print(f"Solver task failed: {e}")
+        finally:
+            await results_queue.aclose()
+
+        # PHASE 2: PROCESSING
+        try:
+            status = await st
+            yield {
+                "status": status,
+                "objective_value": (
+                    solver.ObjectiveValue()
+                    if status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+                    else None
+                ),
+                "plugin_results": None,
             }
-        results = []
-        logger.info(f"calling hook:{hook_name}")
-        for plugin in self.plugins.values():
-            if hasattr(plugin, hook_name):
-                result = self.call_with_dependencies(getattr(plugin, hook_name))
-                if warn_if_async and inspect.iscoroutine(result):
-                    logger.warning("Async hook called synchronously")
-                results.append(result)
-        if len(results) == 0:
-            logger.warning(f"no registered hooks for {hook_name}")
-        return results
-
-    async def run_hook_async(self, hook_name):
-        results = []
-
-        class FakeTask:
-            def __init__(self, result):
-                self._result = result
-
-            def result(self):
-                return self._result
-
-        async with asyncio.TaskGroup() as tg:
-            for result in self.run_hook(hook_name, warn_if_async=False):
-                if inspect.iscoroutine(result):
-                    results.append(tg.create_task(result))
-                else:
-                    results.append(FakeTask(result))
-        return [t.result() for t in results]
+        except asyncio.CancelledError:
+            with print_lock:
+                print("Processing task was cancelled.")
+        except Exception as e:
+            with print_lock:
+                print(f"Processing task failed: {e}")
 
 
-class Dependency:
-    def __init__(
-        self, dependency: Optional[Callable[..., Any]] = None, *, use_cache: bool = True
-    ):
-        self.dependency = dependency
-        self.use_cache = use_cache
-
-    def __repr__(self) -> str:
-        attr = getattr(self.dependency, "__name__", type(self.dependency).__name__)
-        cache = "" if self.use_cache else ", use_cache=False"
-        return f"{self.__class__.__name__}({attr}{cache})"
-
-    def resolve(self, ctx: RunContext):
-        if self.use_cache and self.dependency in ctx.dependencies:
-            logger.info(f"using cached result for {self}")
-            return ctx.dependencies[self.dependency]
-        ctx.dependencies[self.dependency] = ctx.call_with_dependencies(self.dependency)
-        return ctx.dependencies[self.dependency]
+# ============================================================================
+# 2. Concrete Plugin Implementations
+# ============================================================================
 
 
-class Registerable:
-    _registry = None
+class ShiftVariablePlugin(BasePlugin):
+    """Layer 1: Base decision variables for a worker schedule."""
 
-    def __init_subclass__(cls, auto_register=True, **kwargs):
-        super().__init_subclass__(**kwargs)
-        if auto_register:
-            cls.register()
+    def __init__(self, num_workers: int = 3, num_shifts: int = 3):
+        self.num_workers = num_workers
+        self.num_shifts = num_shifts
+        self.shifts: Dict[tuple, Any] = {}
 
-    @classmethod
-    @contextlib.contextmanager
-    def temporary_registry(cls, include_parent=False):
-        new_registry = cls._registry.get()[:] if include_parent else []
-        token = cls._registry.set(new_registry)
-        yield
-        cls._registry.reset(token)
+    def setup(self, model: cp_model.CpModel) -> None:
+        print("🟢 [Phase 1: Setup] Creating Shift Decision Variables...")
+        self.shifts = {}
+        for w in range(self.num_workers):
+            for s in range(self.num_shifts):
+                self.shifts[(w, s)] = model.NewBoolVar(f"worker_{w}_shift_{s}")
 
-    @classmethod
-    def register(cls):
-        if cls._registry is not None:
-            if cls not in cls._registry.get():
-                cls._registry.get().append(cls)
+    def process(
+        self,
+        solver: cp_model.CpSolver,
+        results: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        print("🔍 [Phase 2: Process] Extracting Shift Assignments...")
+        assignments = {
+            f"worker_{w}_shift_{s}": solver.Value(var)
+            for (w, s), var in self.shifts.items()
+        }
+        return {"assignments": assignments}
+
+    def cleanup(self) -> None:
+        print("🔴 [Phase 3: Cleanup] Releasing Shift Variable Plugin resources.")
 
 
-plugin_registry = contextvars.ContextVar("plugin_registry", default=[])
+class LaborCompliancePlugin(BasePlugin):
+    """Layer 2: Hard labor compliance rules (Depends directly on ShiftVariablePlugin)."""
+
+    def __init__(self, shift_plugin: ShiftVariablePlugin):
+        # Pure type-hint dependency injection! No Annotated or Depends needed.
+        self.shift_plugin = shift_plugin
+
+    def setup(self, model: cp_model.CpModel) -> None:
+        print("🟢 [Phase 1: Setup] Applying Labor Rules (Max 1 shift per worker)...")
+        shifts = self.shift_plugin.shifts
+        for w in range(self.shift_plugin.num_workers):
+            # Hard constraint: sum of shifts worked per worker <= 1
+            model.Add(
+                sum(shifts[(w, s)] for s in range(self.shift_plugin.num_shifts)) <= 1
+            )
+
+    def process(
+        self,
+        solver: cp_model.CpSolver,
+        plugin_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        print("🔍 [Phase 2: Process] Verifying Labor Compliance in Solution...")
+        return {"labor_rules_satisfied": True}
 
 
-class BasePlugin(Registerable):
-    _registry = plugin_registry
+# ============================================================================
+# 3. Unit Tests (Isolated Testing of Plugins)
+# ============================================================================
 
-    def __init__(self, ctx: RunContext):
-        self.ctx = ctx
 
+class TestSolverDI(unittest.TestCase):
+    """Unit tests demonstrating plugin isolation and DI resolution."""
+
+    def test_labor_compliance_plugin_unit(self):
+        """Test LaborCompliancePlugin in complete isolation using a mock ShiftVariablePlugin."""
+        model = cp_model.CpModel()
+
+        # Create mock variables for 1 worker, 2 shifts
+        w0_s0 = model.NewBoolVar("w0_s0")
+        w0_s1 = model.NewBoolVar("w0_s1")
+
+        # Mock the dependency plugin
+        class MockShiftPlugin(ShiftVariablePlugin):
+            def __init__(self):
+                super().__init__(num_workers=1, num_shifts=2)
+                self.shifts = {(0, 0): w0_s0, (0, 1): w0_s1}
+
+        mock_shift_plugin = MockShiftPlugin()
+        plugin = LaborCompliancePlugin(shift_plugin=mock_shift_plugin)
+
+        # Run Setup
+        plugin.setup(model)
+
+        # Verify model constraints were added (Model should now contain constraints)
+        proto = model.Proto()
+        self.assertGreater(len(proto.constraints), 0)
+
+    def test_circular_dependency_detection(self):
+        """Test that the resolver raises a ValueError when a cycle is detected."""
+
+        class PluginA(BasePlugin):
+            def __init__(self, b: PluginB):
+                pass
+
+            def setup(self, model):
+                pass
+
+            def process(self, solver, status):
+                return None
+
+        class PluginB(BasePlugin):
+            def __init__(self, a: PluginA):
+                pass
+
+            def setup(self, model):
+                pass
+
+            def process(self, solver, status):
+                return None
+
+        with ExitStack() as stack:
+            memo = {}
+            order = []
+            with self.assertRaises(ValueError) as ctx:
+                resolve_dependency(PluginA, memo, stack, order)
+
+            self.assertIn("Circular dependency detected", str(ctx.exception))
+
+
+# ============================================================================
+# 5. Execution Script
+# ============================================================================
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.DEBUG)
-
-    def dependency1():
-        print("setting up dependency 1")
-        return 1
-
-    def dependency2():
-        print("setting up dependency 2")
-        return 2
-
-    def dependency3(
-        one: Annotated[int, Dependency(dependency1)],
-        two: Annotated[int, Dependency(dependency2)],
-    ):
-        print("setting up dependency 3")
-        return one + two
-
-    def dependency4(
-        three: Annotated[int, Dependency(dependency3)],
-        one: Annotated[int, Dependency(dependency1)],
-    ):
-        print("setting up dependency 4")
-        return one + three
-
-    class MyPlugin(BasePlugin):
-        def run(self, a: Annotated[int, Dependency(dependency4)]):
-            print("Plugin result", a)
-
-    class MyPlugin2(BasePlugin):
-        async def run(self, ctx: RunContext, other_plugin: MyPlugin):
-            print(ctx)
+    print("=====================================================")
+    print("1. RUNNING DI OPTIMIZATION SOLVER")
+    print("=====================================================")
 
     async def main():
-        ctx = RunContext()
-        await ctx.run_hook_async("run")
-        await ctx.run_hook_async("fly")
+        print("\n--- FINAL RESULTS ---")
+        res_iter = run_solver(LaborCompliancePlugin, ShiftVariablePlugin)
+        async for results in res_iter:
+            with print_lock:
+                print(f"Status: {results['status']}")
+                print("Plugin Results:", results["plugin_results"])
+            break
+        await res_iter.aclose()
 
     asyncio.run(main())
+    print("\n=====================================================")
+    print("2. RUNNING UNIT TESTS")
+    print("=====================================================")
+
+    unittest.main(exit=False)

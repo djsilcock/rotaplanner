@@ -1,0 +1,21 @@
+.dialog {
+  position: fixed;
+  top: 0;
+  left: 0;
+  background-color: white;
+  border: 1px solid #ccc;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+  border-radius: 4px;
+
+  z-index: 1000;
+}
+.dialogHeader {
+  cursor: move;
+  background-color: navy;
+  color: white;
+  padding: 3px;
+  font-size: medium;
+}
+.dialogContent {
+  padding: 10px;
+}

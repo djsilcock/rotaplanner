@@ -1,4 +1,4 @@
-from dominate.tags import script, style
+from dominate.tags import link, script, style
 from dominate.util import raw
 from pathlib import Path
 from contextlib import contextmanager
@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-js_context: ContextVar[dict[str, Path]] = ContextVar("js_context", default={})
-css_context: ContextVar[dict[str, Path]] = ContextVar("css_context", default={})
+js_context: ContextVar[dict[str, Path | str]] = ContextVar("js_context", default={})
+css_context: ContextVar[dict[str, Path | str]] = ContextVar("css_context", default={})
 
 
 @contextmanager
@@ -35,21 +35,30 @@ def collect_assets(document_node):
         if collected_css:
 
             for css in collected_css.values():
-                document_node.head.add(style(raw(css.read_text())))
+                if isinstance(css, Path):
+                    document_node.head.add(style(raw(css.read_text())))
+                else:
+                    document_node.head.add(link(rel="stylesheet", href=css))
 
         if collected_js:
 
-            for js in collected_js.values():
-                document_node.head.add(script(raw(js.read_text())))
+            for js, as_module in collected_js.values():
+                if isinstance(js, Path):
+                    args = {"type": "module"} if as_module else {}
+                    document_node.head.add(script(raw(js.read_text()), **args))
+                else:
+                    document_node.head.add(script(src=js, **args))
 
 
-def register_asset(name, js: Path = None, css: Path = None):
+def register_asset(
+    name, js: Path | str = None, css: Path | str = None, as_module=False
+):
     """
     Register JS and/or CSS assets for the current context.
     """
     if js:
         current_js = js_context.get()
-        current_js[name] = js
+        current_js[name] = (js, as_module)
         js_context.set(current_js)
 
     if css:

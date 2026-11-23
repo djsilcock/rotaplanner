@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from rotaplanner.database import database_connection, database_version
 
-from .types import Activity, Location, Role, Staff, StaffAssignment
+from ..table.types import Activity, Location, Role, Staff, StaffAssignment
 
 logger = getLogger(__name__)
 

@@ -35,15 +35,10 @@ CREATE TABLE IF NOT EXISTS activities (
     name TEXT,
     location_id UUID REFERENCES locations(id) ON DELETE SET NULL,
     start TIMESTAMP,
-    finish TIMESTAMP,
-    CHECK (finish > start)
+    duration INTEGER
+    
 );
 
-CREATE TABLE IF NOT EXISTS activity_roles (
-    id INTEGER PRIMARY KEY,
-    activity_id UUID REFERENCES activities(id) ON DELETE CASCADE,
-    name TEXT
-);
 
 CREATE TABLE IF NOT EXISTS staff_assignments (
     assignment_id INTEGER PRIMARY KEY,
@@ -51,6 +46,7 @@ CREATE TABLE IF NOT EXISTS staff_assignments (
     role_id INTEGER REFERENCES activity_roles(id) ON DELETE SET NULL,
     staff_id UUID REFERENCES staff(id) ON DELETE CASCADE,
     attendance INTEGER DEFAULT 100,
+    side_quest_of INTEGER REFERENCES staff_assignments(assignment_id) ON DELETE CASCADE,
     UNIQUE (activity_id, staff_id)
 );
 

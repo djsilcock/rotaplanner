@@ -1,0 +1,28 @@
+dialog[open] {
+  z-index: 1000;
+}
+.edit-activity-form {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+
+  & label {
+    text-align: right;
+  }
+  & input,
+  & select {
+    width: 95%;
+    margin: 5px 0;
+  }
+}
+.assigned-staff-container {
+  display: grid;
+  margin: 5px;
+  padding: 5px;
+  gap: 2px;
+  grid-template-columns: 1fr auto;
+  border: 1px solid #ccc;
+  & :nth-child(4n),
+  & :nth-child(4n-1) {
+    background-color: #f9f9f9;
+  }
+}
