@@ -1,5 +1,5 @@
 import pytest
-from dependency_injection import RunContext, Dependency, BasePlugin
+from plugins import RunContext, Dependency, BasePlugin
 from typing import Annotated
 import asyncio
 

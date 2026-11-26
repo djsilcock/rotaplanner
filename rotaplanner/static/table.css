@@ -1,0 +1,89 @@
+#rota-table {
+  td.day-cell {
+    border: 2px solid transparent;
+    background-color: #eeeeee;
+  }
+  &:has(.drag-over) td.day-cell:not(.drag-over) {
+    opacity: 0.75;
+  }
+  td.day-cell.drag-over {
+    background-color: #f0f0f0;
+    border: 2px solid blue;
+    opacity: 1;
+  }
+  .activity {
+    background-color: antiquewhite;
+    padding: 2px;
+    border: 1px solid burlywood;
+    border-radius: 2px;
+    cursor: pointer;
+    &:hover {
+      box-shadow: 1px 1px;
+    }
+    &.drag-over {
+      background-color: burlywood;
+    }
+    &.selected {
+      background-color: burlywood;
+    }
+    &.dragover {
+      background-color: green;
+    }
+    .activity-name {
+      font-size: small;
+    }
+  }
+  .add-activity {
+    cursor: pointer;
+    padding: 2px;
+    text-align: center;
+    width: 100%;
+    position: relative;
+    border: none;
+  }
+}
+#activity-dialog:not(:empty) {
+  position: absolute;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  backdrop-filter: blur(2px);
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 100;
+}
+.dialog-content {
+  background-color: white;
+  padding: 10px;
+  border-radius: 5px;
+  box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.1);
+}
+#context-menu:not(:empty) {
+  position: absolute;
+  position-try: flip-block flip-inline;
+  top: anchor(top);
+  left: anchor(left);
+  z-index: 1000;
+  background-color: white;
+  padding: 10px;
+  border-radius: 5px;
+  border: 1px solid #ccc;
+  box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.1);
+}
+.context-menu-option {
+  padding: 5px 10px;
+  cursor: pointer;
+  &:hover {
+    background-color: #f0f0f0;
+  }
+  button {
+    background-color: transparent;
+    border: none;
+    cursor: pointer;
+    width: 100%;
+    text-align: left;
+  }
+}

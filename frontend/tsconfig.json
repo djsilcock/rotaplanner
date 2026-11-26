@@ -17,6 +17,15 @@
     // Type Checking & Safety
     "strict": true,
     "skipLibCheck": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "plugins": [ 
+      { 
+        "name": "gql.tada/ts-plugin", 
+        "schema": "./schema.graphql", 
+        "tadaOutputLocation": "./src/graphql-env.d.ts"
+      } 
+    ] 
   }
 }
+  
+

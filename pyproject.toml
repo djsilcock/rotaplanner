@@ -32,17 +32,13 @@ dependencies = [
     "fontawesomefree",
     "pydantic-to-typescript",
     "isort",
-    "pywebview",
     "blinker",
     "click",
-    "pywry>=2.0.2",
-    "dominate>=2.9.1",
-    "jinja2>=3.1.6",
     "reaktiv>=0.21.4",
     "asyncstdlib>=3.14.0",
     "janus>=2.0.0",
-    "pythonnet>=3.0.5",
     "fastapi[standard]>=0.139.0",
+    "strawberry-graphql[fastapi,pydantic]>=0.334.4",
 ]
 
 [project.urls]
